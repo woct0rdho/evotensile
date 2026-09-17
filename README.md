@@ -61,15 +61,14 @@ Build rocisa, the TensileLite client, and the EvoTensile structured runner befor
 
 ```bash
 cd ~/rocm-libraries/projects/hipblaslt/tensilelite
-CC="$ROCM_PATH/lib/llvm/bin/amdclang" \
-CXX="$ROCM_PATH/lib/llvm/bin/amdclang++" \
-CMAKE_ARGS='-DROCISA_INCLUDE_BUILD_INFO=ON' \
-python -m pip install -U --no-build-isolation -e ./rocisa
+invoke rocisa
 cd ~/rocm-libraries
 ./build_tensilelite_client.sh
 cd ~/evotensile
 scripts/build_structured_runner.sh
 ```
+
+(`invoke rocisa` builds the editable extension with ROCm `amdclang`/`amdclang++`, `ccache`, and `-DROCISA_INCLUDE_BUILD_INFO=ON`. Remove `rocisa/build/` once if switching compilers from an earlier manual `pip install`.)
 
 The runner build script validates that the expected TensileLite client static libraries exist under `~/rocm-libraries/build/tensilelite-client` before compiling `./build/evotensile-structured-runner`.
 
@@ -221,6 +220,8 @@ TARGET=hipblaslt-test GPU_TARGETS=<gfx-target> ./build_hipblaslt_bench.sh
 
 The local build helpers discover the SDK's architecture-specific `libomp.so` location and add it to the build RPATH. This is needed for venv SDKs that store it below `lib/llvm/lib/<host-triple>`.
 
+`HIPBLASLT_ENABLE_YAML` selects the host library backend rather than adding to it: `build_hipblaslt.sh` leaves it off (msgpack-only, exports `TensileLite::LoadLibraryMapping` and is what the installed `libhipblaslt` uses), while `build_tensilelite_client.sh` turns it on (YAML-only, no `LoadLibraryMapping`). Keeping the two apart is what makes the common tests and these clients need opposite `LD_LIBRARY_PATH` orders.
+
 ### 6. Verify Correctness and Performance
 
 The lightweight target-specific gate uses `hipblaslt-bench --verify` through the EvoTensile verifier and writes `summary.json`, `results.csv`, and per-case logs:
@@ -236,16 +237,23 @@ For broader upstream regression coverage, run the combined quick and smoke categ
 cd ~/rocm-libraries/build/hipblaslt-bench/clients
 HIPBLASLT_TENSILE_LIBPATH="$ROCM_PATH/lib/hipblaslt/library/<gfx-target>" \
 LD_LIBRARY_PATH="$ROCM_PATH/lib/llvm/lib/<host-triple>:$ROCM_PATH/lib/llvm/lib:$ROCM_PATH/lib:${LD_LIBRARY_PATH:-}" \
-./hipblaslt-test \
-  --gtest_filter='*quick*:*smoke*' \
-  --gtest_output=xml:/tmp/hipblaslt_test.xml
+./hipblaslt-test --gtest_filter='*quick*:*smoke*'
 ```
+
+The StreamK partial-workspace fix added one case. Run it explicitly when touching StreamK stores:
+
+```bash
+./hipblaslt-test --gtest_filter='*streamk_group_load_store*'
+```
+
+Keep `$ROCM_PATH/lib` ahead of any client build directory for these tools: they use the installed msgpack-only host library. The TensileLite common tests are the opposite case, because the client writes YAML libraries and its own YAML-only host library has to win. See `~/ComfyUI-FeatherOps/docs/tensilelite_unit_tests.md` for that invocation (`LD_LIBRARY_PATH` with the client build directory first, plus `-p no:transformersci_otel`), as well as the targeted Python unit, characterization, and C++ `tensilelite-tests` commands.
 
 Then run an application-level benchmark, such as:
 
 ```bash
+cd ~/feather-ops
 TORCH_BLAS_PREFER_HIPBLASLT=1 \
-python3 ~/ComfyUI-FeatherOps/benchmark_mm_hipblaslt_fp16.py
+python3 -m bench.benchmark_mm_hipblaslt_fp16
 ```
 
 If the Python runtime uses a separate TensileLite asset package, point `HIPBLASLT_TENSILE_LIBPATH` at the newly installed assets so the rebuilt logic is actually used.
